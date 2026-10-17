@@ -69,8 +69,10 @@ const verifyList = (label, ids, expectedIds, totals) => {
       verifyList(`from ${name}, ${size}/page`, r.ids, expected, r.totals);
       if (size === 24) {
         const byId = new Map(docs.map((d) => [String(d._id), d]));
+        const pro = r.ids.map((id) => !!byId.get(id).isPro);
+        check(`from ${name}: every Pro artisan comes before every non-Pro, at any distance`, pro.every((p, i) => i === 0 || !p || pro[i - 1]), `${pro.filter(Boolean).length} Pro`);
         const bands = r.ids.map((id) => bandOf(kmFor(byId.get(id), lat, lng)));
-        check(`from ${name}: nearest band first, never goes back`, bands.every((b, i) => i === 0 || b >= bands[i - 1]));
+        check(`from ${name}: within Pro / non-Pro, nearest band first`, bands.every((b, i) => i === 0 || pro[i] !== pro[i - 1] || b >= bands[i - 1]));
         const again = await walk({ query, lat, lng, size });
         check(`from ${name}: identical order on a second pass`, JSON.stringify(again.ids) === JSON.stringify(r.ids));
       }
@@ -116,7 +118,7 @@ const verifyList = (label, ids, expectedIds, totals) => {
       });
     }
     await Tmp.collection.insertMany(fake);
-    const all = (await Tmp.find({}).select('location').lean());
+    const all = (await Tmp.find({}).select('location isPro').lean());
     const allIds = all.map((d) => String(d._id));
     const byId = new Map(all.map((d) => [String(d._id), d]));
     const [lat, lng] = [6.6018, 3.3515];
@@ -128,9 +130,12 @@ const verifyList = (label, ids, expectedIds, totals) => {
       verifyList(`1,500 from Ikeja, ${size}/page`, r.ids, allIds, r.totals);
       console.log(`   ${r.pages} pages in ${ms} ms (${Math.round(ms / r.pages)} ms per page)`);
       const bands = r.ids.map((id) => bandOf(kmFor(byId.get(id), lat, lng)));
-      check(`1,500 from Ikeja, ${size}/page: nearest band first`, bands.every((b, i) => i === 0 || b >= bands[i - 1]));
+      const pro = r.ids.map((id) => !!byId.get(id).isPro);
+      check(`1,500 from Ikeja, ${size}/page: all Pro first, at any distance`, pro.every((p, i) => i === 0 || !p || pro[i - 1]), `${pro.filter(Boolean).length} Pro`);
+      check(`1,500 from Ikeja, ${size}/page: within Pro / non-Pro, nearest band first`, bands.every((b, i) => i === 0 || pro[i] !== pro[i - 1] || b >= bands[i - 1]));
       const missing = r.ids.filter((id) => kmFor(byId.get(id), lat, lng) >= UNKNOWN_KM);
-      check(`1,500 from Ikeja, ${size}/page: artisans with no usable location are included, at the end`, missing.length === N / 25 * 2 && r.ids.slice(-missing.length).every((id) => kmFor(byId.get(id), lat, lng) >= UNKNOWN_KM), `${missing.length} without location`);
+      const lastNonPro = r.ids.filter((id) => !byId.get(id).isPro);
+      check(`1,500 from Ikeja, ${size}/page: non-Pro artisans with no usable location are included, at the end`, missing.length === N / 25 * 2 && lastNonPro.slice(-missing.filter((id) => !byId.get(id).isPro).length).every((id) => kmFor(byId.get(id), lat, lng) >= UNKNOWN_KM), `${missing.length} without location`);
       const again = await walk({ model: Tmp, query: {}, lat, lng, size });
       check(`1,500 from Ikeja, ${size}/page: identical order on a second pass (ties are stable)`, JSON.stringify(again.ids) === JSON.stringify(r.ids));
     }

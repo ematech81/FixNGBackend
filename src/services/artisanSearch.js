@@ -16,9 +16,9 @@
 const ArtisanProfile = require('../models/ArtisanProfile');
 const User = require('../models/User');
 
-// Distance bands, in km. The list is ordered by band first (nearest band first). INSIDE a band,
-// Pro artisans come first (that is what a Pro subscription buys), then higher rating, then nearer.
-// Everyone beyond the last band is in one final band. Tighten or widen these to taste.
+// Order: Pro artisans ALWAYS come first, however far away (that is what a Pro subscription buys).
+// Within Pro, and within everyone else, the order is: nearest distance band, then higher rating,
+// then nearer. Everyone beyond the last band is in one final band. Tighten or widen to taste.
 const BANDS_KM = [3, 10, 25, 60, 150];
 
 // Stand-in distance for an artisan with no usable coordinates: they sort to the very end, but are shown.
@@ -132,7 +132,7 @@ const findArtisansPage = async ({ query, lat, lng, maxDistanceKm, page, limit, m
     return { profiles, total };
   }
 
-  // ── With a location: nearest band first; inside a band Pro, rating, then nearer ──
+  // ── With a location: Pro first (any distance); then nearest band, rating, then nearer ──
   const pipeline = [
     { $match: query },
     { $addFields: { distKm: distanceKmExpr(lat, lng) } },
@@ -141,7 +141,7 @@ const findArtisansPage = async ({ query, lat, lng, maxDistanceKm, page, limit, m
     {
       $facet: {
         items: [
-          { $sort: { band: 1, isPro: -1, 'stats.averageRating': -1, distKm: 1, _id: 1 } },
+          { $sort: { isPro: -1, band: 1, 'stats.averageRating': -1, distKm: 1, _id: 1 } },
           { $skip: skip },
           { $limit: limit },
           ...userLookup,
