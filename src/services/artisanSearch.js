@@ -16,7 +16,8 @@
 const ArtisanProfile = require('../models/ArtisanProfile');
 const User = require('../models/User');
 
-// Order: Pro artisans ALWAYS come first, however far away (that is what a Pro subscription buys).
+// With typed search text, artisans who match it come first (skill, then name, then bio); the rest follow.
+// Then: Pro artisans ALWAYS come first, however far away (that is what a Pro subscription buys).
 // Within Pro, and within everyone else, the order is: nearest distance band, then higher rating,
 // then nearer. Everyone beyond the last band is in one final band. Tighten or widen to taste.
 const BANDS_KM = [3, 10, 25, 60, 150];
@@ -95,6 +96,28 @@ const bandExpr = () => ({
   },
 });
 
+/**
+ * MongoDB expression: how well an artisan matches the typed search text.
+ * 4 = main (first) skill matches, 3 = any other skill matches, 2 = name matches, 1 = bio matches, 0 = no match.
+ * Used to rank matches first; artisans who don't match are still listed after them.
+ */
+const relevanceExpr = ({ regex, nameUserIds = [] }) => ({
+  $switch: {
+    branches: [
+      // their MAIN (first-listed) skill matches — a "painter" search lists real painters before
+      // people who only mention painting as a side skill
+      { case: { $regexMatch: { input: { $ifNull: [{ $arrayElemAt: ['$skills', 0] }, ''] }, regex, options: 'i' } }, then: 4 },
+      {
+        case: { $anyElementTrue: [{ $map: { input: { $ifNull: ['$skills', []] }, as: 'sk', in: { $regexMatch: { input: '$$sk', regex, options: 'i' } } } }] },
+        then: 3,
+      },
+      { case: { $in: ['$userId', nameUserIds] }, then: 2 },
+      { case: { $regexMatch: { input: { $ifNull: ['$bio', ''] }, regex, options: 'i' } }, then: 1 },
+    ],
+    default: 0,
+  },
+});
+
 const validCoords = (lat, lng) =>
   Number.isFinite(lat) && Number.isFinite(lng) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180;
 
@@ -107,9 +130,10 @@ const validCoords = (lat, lng) =>
  * @param {number}  [p.maxDistanceKm]  OPTIONAL hard radius; leave out to list everyone
  * @param {number}  p.page        1-based
  * @param {number}  p.limit       page size
+ * @param {object}  [p.relevance] { regex, nameUserIds } — rank artisans matching the typed text first (does not filter)
  * @returns {Promise<{profiles: object[], total: number}>}
  */
-const findArtisansPage = async ({ query, lat, lng, maxDistanceKm, page, limit, model = ArtisanProfile }) => {
+const findArtisansPage = async ({ query, lat, lng, maxDistanceKm, page, limit, relevance, model = ArtisanProfile }) => {
   const skip = (page - 1) * limit;
   const userLookup = [
     { $lookup: { from: User.collection.name, localField: 'userId', foreignField: '_id', pipeline: [{ $project: { name: 1 } }], as: 'u' } },
@@ -117,13 +141,16 @@ const findArtisansPage = async ({ query, lat, lng, maxDistanceKm, page, limit, m
     { $project: { u: 0 } },
   ];
 
-  // ── Without a location: everyone, best first (Pro, rating, completed jobs), stable order ──
+  const relevanceStage = relevance ? [{ $addFields: { relevance: relevanceExpr(relevance) } }] : [];
+
+  // ── Without a location: matches first, then Pro, rating, completed jobs; stable order ──
   if (!validCoords(lat, lng)) {
     const [total, profiles] = await Promise.all([
       model.countDocuments(query),
       model.aggregate([
         { $match: query },
-        { $sort: { isPro: -1, 'stats.averageRating': -1, 'stats.completedJobs': -1, _id: 1 } },
+        ...relevanceStage,
+        { $sort: { relevance: -1, isPro: -1, 'stats.averageRating': -1, 'stats.completedJobs': -1, _id: 1 } },
         { $skip: skip },
         { $limit: limit },
         ...userLookup,
@@ -138,10 +165,11 @@ const findArtisansPage = async ({ query, lat, lng, maxDistanceKm, page, limit, m
     { $addFields: { distKm: distanceKmExpr(lat, lng) } },
     ...(maxDistanceKm ? [{ $match: { distKm: { $lte: maxDistanceKm } } }] : []),
     { $addFields: { band: bandExpr() } },
+    ...relevanceStage,
     {
       $facet: {
         items: [
-          { $sort: { isPro: -1, band: 1, 'stats.averageRating': -1, distKm: 1, _id: 1 } },
+          { $sort: { relevance: -1, isPro: -1, band: 1, 'stats.averageRating': -1, distKm: 1, _id: 1 } },
           { $skip: skip },
           { $limit: limit },
           ...userLookup,

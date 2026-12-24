@@ -50,15 +50,21 @@ exports.searchArtisans = async (req, res) => {
     const stateFilter = (req.query.state || '').toString().trim();
     if (stateFilter) query['location.state'] = new RegExp(`^${escapeRegex(stateFilter)}$`, 'i');
 
-    // Free-text search over skills and the artisan's name — also here, for the same reason
+    // Free-text search: it RANKS, it does not filter. Artisans whose skill / name / bio match the text come
+    // first (a "painter" search lists painters first), everyone else follows. Use the skill dropdown
+    // (`category`) to hide the rest.
     const text = (req.query.q || '').toString().trim().slice(0, 60);
+    let relevance;
     if (text) {
       const rx = new RegExp(escapeRegex(text), 'i');
       const named = await User.find({ role: 'artisan', name: rx }).select('_id').limit(500).lean();
-      query.$and = [{ $or: [{ skills: rx }, { userId: { $in: named.map((u) => u._id) } }] }];
+      relevance = { regex: escapeRegex(text), nameUserIds: named.map((u) => u._id) };
     }
 
-    const { profiles, total } = await findArtisansPage({ query, lat, lng, maxDistanceKm, page, limit });
+    // A chosen skill (dropdown / category chip) still filters, but those whose MAIN skill it is come first
+    if (category && !relevance) relevance = { regex: `^${escapeRegex(String(category))}$`, nameUserIds: [] };
+
+    const { profiles, total } = await findArtisansPage({ query, lat, lng, maxDistanceKm, page, limit, relevance });
 
     const artisans = profiles
       .filter((p) => p.userId?._id)   // defensive: the query already excludes deleted accounts
