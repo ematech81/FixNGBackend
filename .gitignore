@@ -26,3 +26,6 @@ uploads/
 # ── OS ────────────────────────────────────────────────────────────────────────
 .DS_Store
 Thumbs.db
+
+# local DB exports (contain personal data)
+backups/
