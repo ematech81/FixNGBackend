@@ -36,6 +36,21 @@ const findIncomplete = async () => {
     .filter((x) => x.user);
 };
 
+/**
+ * EVERY artisan whose profile is incomplete (hidden from customers), with or without an email.
+ * This is the audience of the admin "Incomplete" announcement and the admin incomplete list.
+ */
+const findAllIncomplete = async () => {
+  const profiles = await ArtisanProfile.find({ verificationStatus: 'incomplete' })
+    .select('userId completedSteps skippedSteps outreach createdAt').lean();
+  const users = await User.find({ _id: { $in: profiles.map((p) => p.userId) }, role: 'artisan', isActive: { $ne: false } })
+    .select('name phone email createdAt').lean();
+  const byId = new Map(users.map((u) => [String(u._id), u]));
+  return profiles
+    .map((p) => ({ user: byId.get(String(p.userId)), profile: p }))
+    .filter((x) => x.user);
+};
+
 /** Verified artisans (with an email) who haven't had the welcome email yet. */
 const findVerifiedNotWelcomed = async () => {
   const profiles = await ArtisanProfile.find({ verificationStatus: 'verified', 'outreach.welcomeSentAt': null })
@@ -90,4 +105,4 @@ const sendGrowthNotice = async ({ user, profile }) => {
   await ArtisanProfile.updateOne({ _id: profile._id }, { $set: { 'outreach.growthNoticeSentAt': new Date() } });
 };
 
-module.exports = { missingSteps, findIncomplete, findVerifiedNotWelcomed, findAllNotGrowthNotified, build, sendCompleteProfile, sendWelcome, sendGrowthNotice };
+module.exports = { missingSteps, findIncomplete, findAllIncomplete, findVerifiedNotWelcomed, findAllNotGrowthNotified, build, sendCompleteProfile, sendWelcome, sendGrowthNotice };

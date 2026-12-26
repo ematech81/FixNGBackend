@@ -5,6 +5,7 @@ const Job = require('../models/Job');
 const Complaint = require('../models/Complaint');
 const Review = require('../models/Review');
 const Announcement = require('../models/Announcement');
+const outreach = require('../services/artisanOutreach');
 const Notification = require('../models/Notification');
 const { emailUser } = require('../utils/emailNotifications');
 const { searchableQuery } = require('../utils/artisanVisibility');
@@ -793,6 +794,8 @@ exports.getDashboardStats = async (req, res) => {
       totalJobs,
       activeJobs,
       openComplaints,
+      incompleteProfiles,
+      idVerified,
     ] = await Promise.all([
       User.countDocuments({ role: { $in: ['customer', 'artisan'] } }),
       // The SAME rule the public search uses (utils/artisanVisibility.js), so this number always
@@ -802,6 +805,8 @@ exports.getDashboardStats = async (req, res) => {
       Job.countDocuments(),
       Job.countDocuments({ status: { $in: ['pending', 'accepted', 'in-progress'] } }),
       Complaint.countDocuments({ status: 'open' }),
+      ArtisanProfile.countDocuments({ verificationStatus: 'incomplete' }),
+      ArtisanProfile.countDocuments({ idStatus: 'approved' }),
     ]);
 
     res.status(200).json({
@@ -813,11 +818,77 @@ exports.getDashboardStats = async (req, res) => {
         totalJobs,
         activeJobs,
         openComplaints,
+        incompleteProfiles,
+        idVerified,
       },
     });
   } catch (err) {
     console.error(err);
     res.status(500).json({ success: false, message: 'Failed to fetch stats.' });
+  }
+};
+
+
+// ─── Incomplete-profile artisans (hidden from customers) ──────────────────────
+const EMAIL_COOLDOWN_MS = 24 * 60 * 60 * 1000;   // never email the same artisan twice within 24 h
+
+/** Those with an email who haven't been reminded in the last 24 h. */
+const pickEmailable = (targets) =>
+  targets.filter(({ user, profile }) =>
+    user.email && Date.now() - new Date(profile.outreach?.lastReminderAt || 0).getTime() > EMAIL_COOLDOWN_MS);
+
+/** Send one by one (Brevo-friendly) without blocking the request. Records the result on the announcement. */
+const runEmailQueue = (queue, announcementId) => {
+  (async () => {
+    let sent = 0;
+    for (const t of queue) {
+      try { await outreach.sendCompleteProfile(t); sent += 1; }
+      catch (e) { console.error('[incomplete-email] failed:', e.message); }
+      await new Promise((r) => setTimeout(r, 400));
+    }
+    console.log(`[incomplete-email] ${sent}/${queue.length} sent`);
+    if (announcementId) await Announcement.updateOne({ _id: announcementId }, { $set: { emailedCount: sent } }).catch(() => {});
+  })().catch((e) => console.error('[incomplete-email] error:', e.message));
+};
+
+// ─── GET /api/admin/artisans/incomplete — who is hidden and what is missing ───
+exports.getIncompleteArtisans = async (req, res) => {
+  try {
+    const targets = await outreach.findAllIncomplete();
+    const data = targets
+      .map(({ user, profile }) => ({
+        userId: user._id,
+        name: user.name,
+        phone: user.phone,
+        email: user.email || null,
+        joinedAt: user.createdAt,
+        missing: outreach.missingSteps(profile),
+        reminderCount: profile.outreach?.reminderCount || 0,
+        lastReminderAt: profile.outreach?.lastReminderAt || null,
+      }))
+      .sort((a, b) => new Date(b.joinedAt) - new Date(a.joinedAt));
+    res.json({
+      success: true,
+      data,
+      total: data.length,
+      withEmail: data.filter((d) => d.email).length,
+      emailable: pickEmailable(targets).length,
+    });
+  } catch (err) {
+    console.error('getIncompleteArtisans error:', err);
+    res.status(500).json({ success: false, message: 'Failed to fetch incomplete artisans.' });
+  }
+};
+
+// ─── POST /api/admin/artisans/incomplete/email — email every incomplete artisan ─
+exports.emailIncompleteArtisans = async (req, res) => {
+  try {
+    const queue = pickEmailable(await outreach.findAllIncomplete());
+    runEmailQueue(queue, null);
+    res.json({ success: true, message: queue.length ? `Emailing ${queue.length} artisan(s) now.` : 'Nobody to email (everyone with an email was reminded in the last 24 hours).', data: { emailing: queue.length } });
+  } catch (err) {
+    console.error('emailIncompleteArtisans error:', err);
+    res.status(500).json({ success: false, message: 'Failed to send emails.' });
   }
 };
 
@@ -830,11 +901,19 @@ exports.broadcastAnnouncement = async (req, res) => {
       return res.status(400).json({ success: false, message: 'Title and body are required.' });
     }
 
-    const validRoles = ['all', 'artisan', 'customer'];
+    const validRoles = ['all', 'artisan', 'customer', 'incomplete'];
     const role = validRoles.includes(targetRole) ? targetRole : 'all';
 
-    const userQuery = role === 'all' ? {} : { role };
-    const users = await User.find(userQuery).select('_id').lean();
+    // 'incomplete' = artisans who haven't finished onboarding (hidden from customers)
+    let incompleteTargets = [];
+    let users;
+    if (role === 'incomplete') {
+      incompleteTargets = await outreach.findAllIncomplete();
+      users = incompleteTargets.map((t) => ({ _id: t.user._id }));
+    } else {
+      const userQuery = role === 'all' ? {} : { role };
+      users = await User.find(userQuery).select('_id').lean();
+    }
 
     const announcement = await Announcement.create({
       title: title.trim(),
@@ -857,10 +936,18 @@ exports.broadcastAnnouncement = async (req, res) => {
       );
     }
 
+    // Optional: also email the incomplete artisans who have an email (runs in the background)
+    let emailing = 0;
+    if (role === 'incomplete' && req.body.sendEmail) {
+      const queue = pickEmailable(incompleteTargets);
+      emailing = queue.length;
+      runEmailQueue(queue, announcement._id);
+    }
+
     res.status(200).json({
       success: true,
-      message: `Announcement sent to ${users.length} user(s).`,
-      data: { count: users.length, targetRole: role, announcementId: announcement._id },
+      message: `Announcement sent to ${users.length} user(s).${emailing ? ` Emailing ${emailing} of them now.` : ''}`,
+      data: { count: users.length, targetRole: role, announcementId: announcement._id, emailing },
     });
   } catch (err) {
     console.error('broadcastAnnouncement error:', err);

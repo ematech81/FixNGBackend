@@ -26,6 +26,8 @@ const {
   resolveDispute,
   getDashboardStats,
   broadcastAnnouncement,
+  getIncompleteArtisans,
+  emailIncompleteArtisans,
   getAnnouncements,
   deleteAnnouncement,
 } = require('../controllers/adminController');
@@ -44,6 +46,8 @@ router.post('/users/:userId/toggle-active', toggleUserActive);
 // Artisans
 router.get('/artisans', getArtisans);
 router.post('/artisans/search', searchArtisans);
+router.get('/artisans/incomplete', getIncompleteArtisans);
+router.post('/artisans/incomplete/email', emailIncompleteArtisans);
 router.get('/artisans/:artisanUserId', getArtisanDetail);
 router.post('/artisans/:artisanUserId/verify', verifyArtisan);
 router.post('/artisans/:artisanUserId/reject', rejectArtisan);
