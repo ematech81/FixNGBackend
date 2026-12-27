@@ -41,10 +41,20 @@ exports.getUsers = async (req, res) => {
 
     const total = await User.countDocuments(query);
 
+    // Registered users per role (not affected by the search box) for the tab counts
+    const [cAll, cCustomer, cArtisan, cAdmin] = await Promise.all([
+      User.countDocuments({}),
+      User.countDocuments({ role: 'customer' }),
+      User.countDocuments({ role: 'artisan' }),
+      User.countDocuments({ role: 'admin' }),
+    ]);
+
     res.status(200).json({
       success: true,
       data: users,
-      pagination: { page, limit, total },
+      total,
+      counts: { all: cAll, customer: cCustomer, artisan: cArtisan, admin: cAdmin },
+      pagination: { page, limit, total, hasMore: skip + users.length < total },
     });
   } catch (err) {
     console.error(err);
