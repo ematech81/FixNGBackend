@@ -242,6 +242,18 @@ exports.uploadVerificationId = async (req, res) => {
       return res.status(404).json({ success: false, message: 'Artisan profile not found.' });
     }
 
+    // An ID that is under review (or already approved) can't be replaced or resubmitted
+    if (profile.idStatus === 'pending' || profile.idStatus === 'approved') {
+      return res.status(409).json({
+        success: false,
+        code: 'ID_ALREADY_SUBMITTED',
+        message: profile.idStatus === 'approved'
+          ? 'Your ID is already verified.'
+          : 'Your ID is already under review. Please wait for the result.',
+        idStatus: profile.idStatus,
+      });
+    }
+
     // Delete old ID document from cloudinary if replacing
     if (profile.verificationId?.publicId) {
       await deleteCloudinaryAsset(profile.verificationId.publicId, 'image');
