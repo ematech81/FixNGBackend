@@ -113,6 +113,7 @@ server.listen(PORT, () => {
   require('./jobs/subscriptionTick')();
   // Daily "finish your profile" reminders (off unless ONBOARDING_REMINDERS=true)
   require('./jobs/onboardingReminder')();
+  require('./jobs/dbBackup')();
 });
 
 module.exports = app;

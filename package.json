@@ -6,7 +6,9 @@
   "scripts": {
     "start": "node src/app.js",
     "dev": "nodemon src/app.js",
-    "check:search": "node scripts/checkArtisanSearch.js"
+    "check:search": "node scripts/checkArtisanSearch.js",
+    "backup:db": "node scripts/backupDb.js",
+    "restore:db": "node scripts/restoreDb.js"
   },
   "dependencies": {
     "axios": "^1.16.1",
